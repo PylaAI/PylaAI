@@ -1011,5 +1011,35 @@
     "super_projectile_speed": 3200,
     "super_range": 576,
     "super_type": "damage"
+  },
+  "rey": {
+    "safe_range": 393,
+    "attack_range": 640,
+    "super_type": "damage",
+    "super_range": 640,
+    "ignore_walls_for_attacks": false,
+    "ignore_walls_for_supers": false,
+    "hold_attack": 0,
+    "rarity": "Mythic",
+    "speed": 750,
+    "attack_projectile_speed": 4000,
+    "super_projectile_speed": 4000,
+    "attack_projectile_radius": 100,
+    "super_projectile_radius": 110
+  },
+  "ruby": {
+    "safe_range": 380,
+    "attack_range": 618,
+    "super_type": "damage",
+    "super_range": 576,
+    "ignore_walls_for_attacks": false,
+    "ignore_walls_for_supers": true,
+    "hold_attack": 0,
+    "rarity": "Mythic",
+    "speed": 750,
+    "attack_projectile_speed": 3600,
+    "super_projectile_speed": 2000,
+    "attack_projectile_radius": 120,
+    "super_projectile_radius": 0
   }
 }
