@@ -61,3 +61,5 @@ cfg/usage_stats.json
 api/usage_stats_server.py
 api/training_matches.py
 api/retention_bot.py
+/api
+build_v1.2.0.log
