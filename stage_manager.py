@@ -6,6 +6,19 @@ from state_finder import get_state, is_underdog
 from trophy_observer import TrophyObserver, MatchResult
 from utils import sleep_ui, find_template_center, load_toml_as_dict, notify_user, save_brawler_data
 
+# Brawlidays presents (Daily Wins): swiped open, see StageManager.handle_daily_wins. Coordinates in 1920x1080.
+PRESENT_CENTER = (960, 590)
+PRESENT_SWIPE_HALF_LENGTH = 260
+PRESENT_SWIPE_DIRECTIONS = ((0, -1), (0, 1), (1, 0), (-1, 0))   # up, down, right, left
+PRESENT_SWIPE_SECONDS = 0.15
+PRESENT_SWIPES_PER_ROUND = 6
+PRESENT_LOST_SECONDS = 10.0
+# Buffie claw machine: its button is held while the claw drops, then the ball it brings up is tapped open.
+CLAW_HOLD_MAX_SECONDS = 12.0
+CLAW_RELEASE_AFTER_GONE = 1.0
+BUFFIE_MAX_TAPS = 30
+BUFFIE_TAP_INTERVAL = 0.4
+
 def load_image(image_path, scale_factor):
     image = cv2.imread(image_path)
     if image is None:
@@ -43,6 +56,9 @@ class StageManager:
             'star_drop_demonic': lambda: self.click_star_drop("demonic"),
             'star_drop_starr_nova': lambda: self.click_star_drop("starr_nova"),
             'daily_wins': self.handle_daily_wins,
+            'present': self.handle_daily_wins,
+            'buffie_machine': self.click_buffie_machine,
+            'buffie': self.open_buffie,
             'exit_showdown': self.exit_showdown,
             'friend_menu': self.close_friend_menu,
             'trophy_reward': lambda: self.window_controller.press("proceed"),
@@ -163,16 +179,112 @@ class StageManager:
         print("Pressed to start a match")
         sleep_ui(2)
 
+    def _should_leave_screen(self):
+        return self._should_stop() or self._should_pause()
+
+    def _current_screen(self):
+        """(frame, state) of the latest frame, read now; (None, None) when the feed is stale."""
+        frame, frame_time = self.window_controller.get_latest_frame()
+        if (frame is None or frame_time <= 0 or
+                time.time() - frame_time > self.window_controller.FRAME_STALE_TIMEOUT):
+            return None, None
+        return frame, get_state(frame)
+
     def handle_daily_wins(self):
-        while not self._should_stop() and not self._should_pause():
-            frame, frame_time = self.window_controller.get_latest_frame()
-            if (frame is None or frame_time <= 0 or
-                    time.time() - frame_time > self.window_controller.FRAME_STALE_TIMEOUT):
+        """Daily Wins rewards, opened with a tap each, and the Brawlidays presents among them, ripped open by
+        swiping. A present grows with every swipe until its effects cover most of the screen and neither it nor the
+        Daily Wins title can be told any more, so the swipes go on through an unrecognised screen ('match') for
+        PRESENT_LOST_SECONDS after the present was last seen. Also the handler of the 'present' state."""
+        present_seen_at = None
+        swipe_round = 0
+        while not self._should_leave_screen():
+            frame, state = self._current_screen()
+            if frame is None:
                 return
-            if get_state(frame) != "daily_wins":
+            now = time.time()
+            if state == "present":
+                if present_seen_at is None:
+                    print("Present on screen, swiping it open")
+                present_seen_at = now
+            ripping = present_seen_at is not None and now - present_seen_at < PRESENT_LOST_SECONDS
+            if state != "present" and state != "daily_wins" and not (ripping and state == "match"):
                 return
+            # This loop holds the frame loop, so its idle check cannot run: a dialog over the screen would keep it
+            # here forever.
+            self.Lobby_automation.check_for_idle(frame)
+            if ripping:
+                self.rip_present(swipe_round)
+                swipe_round += 1
+            else:
+                self.window_controller.press("middle")
+                if self._sleep_interruptible(1):
+                    return
+
+    def rip_present(self, swipe_round=0):
+        """One round of PRESENT_SWIPES_PER_ROUND swipes across the present, then a tap for whatever it left (its
+        reward, or the next Daily Wins reward). Which way the game wants the swipes isn't known, so the round turns
+        through all four directions, starting one further each round."""
+        wc = self.window_controller
+        cx, cy = PRESENT_CENTER
+        for i in range(PRESENT_SWIPES_PER_ROUND):
+            if self._should_leave_screen():
+                return
+            dx, dy = PRESENT_SWIPE_DIRECTIONS[(swipe_round + i) % len(PRESENT_SWIPE_DIRECTIONS)]
+            wc.swipe((cx - dx * PRESENT_SWIPE_HALF_LENGTH) * wc.width_ratio,
+                     (cy - dy * PRESENT_SWIPE_HALF_LENGTH) * wc.height_ratio,
+                     (cx + dx * PRESENT_SWIPE_HALF_LENGTH) * wc.width_ratio,
+                     (cy + dy * PRESENT_SWIPE_HALF_LENGTH) * wc.height_ratio,
+                     duration=PRESENT_SWIPE_SECONDS)
+            time.sleep(0.05)
+        wc.press("middle")
+        self._sleep_interruptible(0.3)
+
+    def _claw_held(self):
+        return hasattr(self, '_buffie_thread') and self._buffie_thread.is_alive()
+
+    def click_buffie_machine(self):
+        """Hold the claw machine's button (it drops the claw while held) until the machine's screen has been gone
+        for CLAW_RELEASE_AFTER_GONE seconds, at most CLAW_HOLD_MAX_SECONDS. In a thread, so the frame loop and its
+        state checker go on and tell when the screen changes."""
+        if self._claw_held():
+            return
+
+        def _hold_claw_button():
+            wc = self.window_controller
+            started = time.time()
+            gone_since = None
+            print("Claw machine on screen, holding its button")
+            wc.press("buffie_machine", touch_up=False)
+            try:
+                while time.time() - started < CLAW_HOLD_MAX_SECONDS and not self._should_leave_screen():
+                    time.sleep(0.2)
+                    if self.get_latest_state() == "buffie_machine":
+                        gone_since = None
+                    elif gone_since is None:
+                        gone_since = time.time()
+                    elif time.time() - gone_since >= CLAW_RELEASE_AFTER_GONE:
+                        break
+            finally:
+                wc.press("buffie_machine", touch_down=False)
+
+        import threading
+        self._buffie_thread = threading.Thread(target=_hold_claw_button, daemon=True)
+        self._buffie_thread.start()
+
+    def open_buffie(self):
+        """Tap the Buffie ball the claw brought up until it opens: its text counts down up to five taps."""
+        # The claw button's hold and these taps share a touch pointer: a tap now would end the hold.
+        if self._claw_held():
+            return
+        for _ in range(BUFFIE_MAX_TAPS):
+            if self._should_leave_screen():
+                return
+            frame, state = self._current_screen()
+            if state != "buffie":
+                return
+            self.Lobby_automation.check_for_idle(frame)
             self.window_controller.press("middle")
-            if self._sleep_interruptible(1):
+            if self._sleep_interruptible(BUFFIE_TAP_INTERVAL):
                 return
 
     def exit_showdown(self):

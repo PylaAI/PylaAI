@@ -1,6 +1,7 @@
 import os
 import sys
 import cv2
+import numpy as np
 import time
 sys.path.append(os.path.abspath('/'))
 from utils import load_toml_as_dict, config_bool
@@ -142,8 +143,15 @@ def get_in_game_state(image, playing=False):
         star_drop_type = is_in_star_drop(image)
         if star_drop_type:
             return f"star_drop_{star_drop_type}"
+        # Before Daily Wins: a present is one of its rewards, under the same title.
+        if should_print_debug_info: print("Checking for present...")
+        if is_in_present(image): return "present"
         if should_print_debug_info: print("Checking for daily wins...")
         if is_in_daily_wins(image): return "daily_wins"
+        if should_print_debug_info: print("Checking for buffie machine...")
+        if is_in_buffie_machine(image): return "buffie_machine"
+        if should_print_debug_info: print("Checking for buffie...")
+        if is_in_buffie(image): return "buffie"
         if should_print_debug_info: print("Checking for trophy reward...")
         if is_in_trophy_reward(image):
             return "trophy_reward"
@@ -211,6 +219,74 @@ def is_in_star_drop(image):
 
 def is_underdog(image):
     return is_template_in_region(image, end_results_path + "underdog.png", region_data['underdog'])
+
+
+# Buffies (the Bling claw machine). The machine's look follows the brawler trio of its Buffies (lever topper, button,
+# machine colours), so its screens are told by what every trio shares: the pale sky in both top corners, the yellow
+# Buffie balls along the bottom of the claw screen, and the big yellow ball in the middle of the opening screen. That
+# screen's text counts the taps down ("Tap, tap, tap, tap, tap" ... "Tap to open!", TID_RANDOM_REWARD_TAP_1..5), so
+# it can't be the test on its own. On 166 other game screenshots the sky covers at most 45 % of a corner, against
+# 94-100 % on the Buffie screens. The claw (one look for every trio, it only moves up and down) and the text are
+# template backups, and the first templates (the July 2026 machine) still cover that theme.
+_SKY_HSV = (np.array((90, 30, 205), np.uint8), np.array((110, 160, 255), np.uint8))
+_YELLOW_HSV = (np.array((18, 120, 170), np.uint8), np.array((34, 255, 255), np.uint8))
+_BUFFIE_SKY_BOXES = ((0, 0, 420, 330), (1500, 40, 1880, 330))      # x0, y0, x1, y1; clear of MuMu's FPS counter
+_BUFFIE_MIDDLE_BOX = (700, 180, 1250, 560)                          # the ball to open; empty sky on the claw screen
+_BUFFIE_BOTTOM_BOX = (0, 700, 1920, 1080)                           # the balls under the claw
+BUFFIE_SKY_MIN = 0.8
+CAPSULE_YELLOW_MIN = 0.25           # opening screen: 46-47 % (claw screens 0 %)
+CLAW_BALLS_MIN = 0.15               # claw screen: 29-37 % (opening screens 4-7 %)
+CLAW_MIDDLE_MAX = 0.1
+
+
+def _hsv_fraction(image, box, bounds, step=4):
+    """Share of the pixels of box (1920x1080 coordinates) inside the HSV bounds, on every step-th pixel."""
+    height, width = image.shape[:2]
+    sx, sy = width / orig_screen_width, height / orig_screen_height
+    x0, y0, x1, y1 = box
+    crop = image[int(y0 * sy):int(y1 * sy):step, int(x0 * sx):int(x1 * sx):step]
+    if crop.size == 0:
+        return 0.0
+    mask = cv2.inRange(cv2.cvtColor(np.ascontiguousarray(crop), cv2.COLOR_RGB2HSV), *bounds)
+    return float(np.count_nonzero(mask)) / mask.size
+
+
+def buffie_scene(image):
+    """'claw' (the machine, before the claw drops), 'capsule' (the Buffie ball to tap open) or None, from colours.
+    Most screens stop at the first sky corner, a few hundred sampled pixels."""
+    if not all(_hsv_fraction(image, box, _SKY_HSV) >= BUFFIE_SKY_MIN for box in _BUFFIE_SKY_BOXES):
+        return None
+    middle = _hsv_fraction(image, _BUFFIE_MIDDLE_BOX, _YELLOW_HSV)
+    if middle >= CAPSULE_YELLOW_MIN:
+        return "capsule"
+    if middle < CLAW_MIDDLE_MAX and _hsv_fraction(image, _BUFFIE_BOTTOM_BOX, _YELLOW_HSV) >= CLAW_BALLS_MIN:
+        return "claw"
+    return None
+
+
+def is_in_buffie_machine(image):
+    return (buffie_scene(image) == "claw"
+            or is_template_in_region(image, states_path + "buffie_claw.png",
+                                     region_data.get('buffie_claw', [860, 0, 300, 720]))
+            or is_template_in_region(image, states_path + "buffie_lever.png",
+                                     region_data.get('buffie_machine', [160, 850, 200, 220])))
+
+
+def is_in_buffie(image):
+    return (buffie_scene(image) == "capsule"
+            or is_template_in_region(image, states_path + "buffie_tap_to_open.png",
+                                     region_data.get('buffie_tap_to_open', [740, 940, 440, 135]))
+            or is_template_in_region(image, states_path + "buffie.png",
+                                     region_data.get('buffie', [780, 335, 230, 190])))
+
+
+def is_in_present(image):
+    """A Brawlidays present (Daily Wins rewards): opened by swiping it, not tapping ("RIP IT OPEN!",
+    TID_PRESENT_RIP_IT_OPEN). Known by the star on top of the room's Christmas tree: part of the room, not of the
+    present, whose colour follows its rarity. It grows and its effects cover the screen as it is swiped, so it is
+    only seen at the start (StageManager.handle_daily_wins keeps swiping through that)."""
+    return is_template_in_region(image, states_path + "present_tree_star.png",
+                                 region_data.get('present_tree_star', [380, 0, 380, 300]))
 
 
 def is_in_daily_wins(image):
