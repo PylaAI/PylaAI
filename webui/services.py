@@ -90,6 +90,8 @@ class WebDataService:
 
     BOT_FIELDS: dict[str, tuple[str, Any]] = {
         "play_again_on_win": ("bool_str", False),
+        "emotes": ("bool", False),
+        "spin_when_safe": ("bool", False),
         "minimum_movement_delay": ("float", 0.1),
         "unstuck_movement_delay": ("float", 2.4),
         "unstuck_movement_hold_time": ("float", 1.4),

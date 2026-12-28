@@ -170,6 +170,7 @@ class WindowController:
         self.are_we_moving = False
         self.PID_JOYSTICK = 1
         self.PID_ATTACK = 2
+        self.PID_EMOTE = 3
 
     def get_latest_frame(self):
         with self.frame_lock:

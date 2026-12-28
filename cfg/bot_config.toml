@@ -12,4 +12,6 @@ entity_detection_confidence = 0.55
 state_detection_confidence = 0.75
 seconds_to_hold_attack_after_reaching_max = 1.5
 play_again_on_win = "no"
+emotes = false
+spin_when_safe = false
 current_playstyle = "universal_smart_v5_Slarckvul_Eddition.pyla"

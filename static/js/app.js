@@ -167,6 +167,8 @@ const SETTINGS_META = {
     ],
     bot: [
         { key: "play_again_on_win", label: "Play Again On Win", type: "checkbox", help: "Chain another match immediately after a win." },
+        { key: "emotes", label: "Emotes", type: "checkbox", help: "Sends an emote now and then while no enemy is around, a bit more often next to a teammate. Needs the emote button at its default place." },
+        { key: "spin_when_safe", label: "Spin When Safe", type: "checkbox", help: "Spins in place while it waits in a bush, and in short bursts next to teammates, as long as no enemy is around." },
         { key: "minimum_movement_delay", label: "Minimum Movement Delay", type: "number", step: "0.1", help: "Lower bound between movement actions." },
         { key: "unstuck_movement_delay", label: "Unstuck Delay", type: "number", step: "0.1", help: "Delay before the unstuck routine fires." },
         { key: "unstuck_movement_hold_time", label: "Unstuck Hold Time", type: "number", step: "0.1", help: "How long the unstuck move is held." },

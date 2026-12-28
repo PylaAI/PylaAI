@@ -7,6 +7,7 @@ import os
 
 from match_logger import MatchLogger
 from detect import Detect
+from emotes import EmotesMixin
 from state_finder import get_state
 from utils import load_toml_as_dict, count_hsv_pixels, load_brawlers_info, interpret_pyla_code, \
     count_mask_pixels, JOYSTICK_RADIUS, clamp, config_bool, is_safe_ast
@@ -20,7 +21,7 @@ POISON_LOW_HSV = np.array((30, 90, 221), dtype=np.uint8)
 POISON_HIGH_HSV = np.array((57, 114, 235), dtype=np.uint8)
 PLAYER_HIT_CIRCLE_RADIUS = 53
 
-class Play:
+class Play(EmotesMixin):
     _selected_enemy_spawnable = None
 
 
@@ -93,6 +94,8 @@ class Play:
         self.super_pixels_minimum = bot_config["super_pixels_minimum"]
         self.wall_detection_confidence = bot_config["wall_detection_confidence"]
         self.entity_detection_confidence = bot_config["entity_detection_confidence"]
+        self.emotes_enabled = config_bool(bot_config.get("emotes"), False)
+        self.spin_enabled = config_bool(bot_config.get("spin_when_safe"), False)
         self.seconds_to_hold_attack_after_reaching_max = load_toml_as_dict("cfg/bot_config.toml")["seconds_to_hold_attack_after_reaching_max"]
         self.persistent_data = {"time_since_holding_attack": None}
         if isinstance(pyla_code, str):
@@ -637,6 +640,12 @@ class Play:
             }
         movement = self.get_movement()
         movement_vector = self.movement_to_vector(movement)
+        spin = self.spin_movement(movement_vector)
+        if spin is not None:
+            # Circles on purpose: no movement delay or unstuck rules.
+            self.unstuck_movement_if_needed(None)
+            self.last_movement = self.clamp_movement(spin)
+            return self.last_movement
         if movement_vector is None:
             self.window_controller.release_movement()
             self.last_movement = ''
@@ -863,7 +872,9 @@ class Play:
             self.is_super_ready = self.check_if_super_ready(frame)
             self.time_since_super_checked = current_time
         self.frame = frame
+        self.in_showdown = getattr(main.Stage_manager, "showdown_mode", None) is not None
         movement = self.loop(brawler, data, current_time)
+        self.update_emotes(frame)
         self.match_logger.log("decision", t=time.perf_counter(), movement=movement,
                               super_ready=self.is_super_ready, gadget_ready=self.is_gadget_ready,
                               hypercharge_ready=self.is_hypercharge_ready)
