@@ -651,32 +651,7 @@ SAFE_GLOBALS = {
 }
 
 
-
-import ast
-
-def is_safe_ast(code_str):
-    try:
-        tree = ast.parse(code_str)
-    except SyntaxError as e:
-        return False, f"Syntax Error: {e}"
-
-    for node in ast.walk(tree):
-        # 1. Block access to any attributes starting with underscore (e.g. __class__)
-        if isinstance(node, ast.Attribute):
-            if node.attr.startswith('_'):
-                return False, f"Access to private/dunder attribute '{node.attr}' is forbidden."
-        
-        # 2. Block imports of any kind inside the script
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            return False, "Imports are not allowed in playstyle scripts."
-            
-        # 3. Block calling of eval, exec, compile, etc.
-        if isinstance(node, ast.Name):
-            if node.id in {'exec', 'eval', 'compile', 'getattr', 'setattr', 'delattr', '__import__', 'open', 'globals', 'locals', 'vars', 'breakpoint'}:
-                return False, f"Call to '{node.id}' is forbidden."
-
-
-    return True, None
+from playstyle_sandbox import is_safe_ast
 
 
 def interpret_pyla_code(pyla_code, context):
