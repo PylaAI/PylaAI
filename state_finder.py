@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 import time
 sys.path.append(os.path.abspath('/'))
+from result_reader import read_place
 from utils import load_toml_as_dict, config_bool
 
 last_debug_print_time = 0.0
@@ -80,7 +81,24 @@ showdown_place_templates = {
     3: ["4th.png"]
 }
 
-def find_game_result(screenshot):
+# Showdown modes with more placements than Trio's four: their placement is read from the title (result_reader.py).
+READ_PLACE_GAMEMODES = {"solo_showdown": 10, "duo_showdown": 5}
+SHOWDOWN_GAMEMODES = ("solo_showdown", "duo_showdown", "trio_showdown")
+
+
+def selected_showdown(image):
+    """The Showdown mode selected in the lobby, or None."""
+    region = region_data.get('gamemode_selected', [730, 925, 200, 140])
+    return next((mode for mode in SHOWDOWN_GAMEMODES
+                 if is_template_in_region(image, f"./images/gamemodes/{mode}_selected.png", region)), None)
+
+
+def find_showdown_place(screenshot, gamemode=None):
+    """"trio_showdown_<place>", "solo_showdown_<place>" or "duo_showdown_<place>" (0 = 1st), or None. Trio's placement
+    templates come first, except in the modes they don't cover; the title reader does the rest."""
+    if gamemode in READ_PLACE_GAMEMODES:
+        place = read_place(screenshot)
+        return f"{gamemode}_{place - 1}" if place and place <= READ_PLACE_GAMEMODES[gamemode] else None
     for place, template_files in showdown_place_templates.items():
         for template_file in template_files:
             if is_template_in_region(
@@ -90,6 +108,17 @@ def find_game_result(screenshot):
                     threshold=SHOWDOWN_PLACE_THRESHOLD
             ):
                 return f"trio_showdown_{place}"
+    place = read_place(screenshot)
+    if place is None or (place > 4 and gamemode is not None):
+        return None
+    # An unrecognised gamemode with a 5th place or lower is not Trio.
+    return f"{'trio' if place <= 4 else 'solo'}_showdown_{place - 1}"
+
+
+def find_game_result(screenshot, gamemode=None):
+    placement = find_showdown_place(screenshot, gamemode)
+    if placement:
+        return placement
     is_victory = is_template_in_region(screenshot, end_results_path + 'victory.png', match_result_crop_region)
     if is_victory:
         return "victory"
@@ -104,7 +133,7 @@ def find_game_result(screenshot):
     return False
 
 
-def get_in_game_state(image, playing=False):
+def get_in_game_state(image, playing=False, gamemode=None):
     """playing: the player is on screen in a match, so only the end of the match can come next (the other screens
     are not checked; the caller still runs a full check now and then)."""
     global last_debug_print_time, should_print_debug_info
@@ -116,7 +145,7 @@ def get_in_game_state(image, playing=False):
 
     try:
         if should_print_debug_info: print("Checking for match result...")
-        game_result = is_in_end_of_a_match(image)
+        game_result = is_in_end_of_a_match(image, gamemode)
         if game_result: return f"end_{game_result}"
         if playing: return "match"
         if should_print_debug_info: print("Checking for loading screen...")
@@ -183,8 +212,8 @@ def is_in_lobby(image) -> bool:
     return is_template_in_region(image, states_path + 'lobby_menu.png', region_data["lobby_menu"])
 
 
-def is_in_end_of_a_match(image):
-    return find_game_result(image)
+def is_in_end_of_a_match(image, gamemode=None):
+    return find_game_result(image, gamemode)
 
 
 def is_in_trophy_reward(image):
@@ -290,7 +319,11 @@ def is_in_present(image):
 
 
 def is_in_daily_wins(image):
-    return is_template_in_region(image, states_path + "daily_wins.png", region_data['daily_wins'])
+    """A rewards screen opened with a tap per reward, told by its title: Daily Wins, or Mega Quests (its "MEGA" only,
+    the rest of the title lies over the scene behind it)."""
+    return (is_template_in_region(image, states_path + "daily_wins.png", region_data['daily_wins'])
+            or is_template_in_region(image, states_path + "mega_quests.png",
+                                     region_data.get('mega_quests', [90, 15, 280, 115])))
 
 
 def is_in_loading_screen(image):
@@ -313,7 +346,7 @@ def is_in_showdown_exit(image):
     return is_template_in_region(image, states_path + "exit_outline.png", region_data['showdown_exit'])
 
 
-def get_state(screenshot, playing=False):
-    state = get_in_game_state(screenshot, playing)
+def get_state(screenshot, playing=False, gamemode=None):
+    state = get_in_game_state(screenshot, playing, gamemode)
     if config_bool(load_toml_as_dict("cfg/debug_settings.toml").get('state_finder_debug'), False): cv2.imwrite(f"./debug_frames/state_screenshot_{state}_{len(os.listdir('./debug_frames'))}.png", cv2.cvtColor(screenshot, cv2.COLOR_BGR2RGB))
     return state

@@ -13,12 +13,76 @@ from datetime import datetime
 class GameMode(Enum):
     CLASSIC = "classic"
     TRIO_SHOWDOWN = "trio_showdown"
+    SOLO_SHOWDOWN = "solo_showdown"
+    DUO_SHOWDOWN = "duo_showdown"
 
 
 class MatchResult(Enum):
     VICTORY = "victory"
     DRAW = "draw"
     DEFEAT = "defeat"
+
+
+# Showdown: this many places are wins, the next one is a draw (it keeps the win streak) and the rest are losses,
+# whatever the trophies: a Solo 6th place still gains some under 1000.
+SHOWDOWN_WIN_PLACES = {GameMode.SOLO_SHOWDOWN: 4, GameMode.DUO_SHOWDOWN: 2, GameMode.TRIO_SHOWDOWN: 2}
+# Trophies per place without the win streak (Fandom's tables, 2026-12-25; Trio's is showdown_trio_ranges below):
+# (highest trophy count of the range, (1st, 2nd, ...)).
+SOLO_SHOWDOWN_RANGES = (
+    (49, (13, 10, 10, 8, 6, 5, 5, 5, 5, 5)),
+    (99, (13, 10, 9, 7, 5, 4, 3, 2, 1, -1)),
+    (199, (13, 10, 9, 7, 4, 3, 2, 1, 0, -1)),
+    (299, (13, 10, 8, 5, 3, 2, 1, -1, -1, -1)),
+    (499, (13, 10, 8, 5, 3, 2, 1, -1, -2, -2)),
+    (599, (13, 10, 8, 5, 2, 1, -1, -1, -2, -2)),
+    (799, (13, 10, 8, 5, 2, 1, -2, -2, -3, -4)),
+    (999, (13, 10, 8, 5, 2, 1, -2, -3, -4, -5)),
+    (1099, (13, 10, 8, 5, 1, -2, -3, -4, -5, -6)),
+    (1199, (13, 10, 8, 5, 1, -2, -3, -4, -5, -7)),
+    (1299, (13, 10, 8, 5, 1, -2, -4, -5, -6, -8)),
+    (1499, (13, 10, 8, 5, 1, -2, -4, -6, -7, -10)),
+    (1799, (13, 10, 8, 5, 0, -3, -5, -6, -8, -11)),
+    (1999, (13, 10, 8, 5, 0, -3, -5, -7, -9, -12)),
+    (2499, (10, 8, 6, 4, -2, -3, -5, -7, -9, -12)),
+    (2599, (8, 6, 5, 3, -2, -3, -5, -7, -9, -12)),
+    (2699, (8, 6, 5, 2, -2, -3, -5, -7, -9, -12)),
+    (2799, (8, 6, 5, 1, -2, -3, -5, -7, -9, -12)),
+    (2999, (5, 4, 3, 0, -2, -3, -5, -7, -9, -12)),
+    (3099, (4, 3, 2, 0, -2, -3, -5, -7, -9, -12)),
+    (3999, (3, 2, 1, -1, -2, -3, -5, -7, -9, -12)),
+    (float("inf"), (2, 1, 0, -2, -3, -5, -8, -11, -14, -18)),
+)
+
+
+DUO_SHOWDOWN_RANGES = (
+    (49, (12, 6, 5, 5, 5)),
+    (99, (12, 6, 4, 2, -1)),
+    (199, (12, 6, 3, 1, -1)),
+    (299, (12, 6, 2, -1, -1)),
+    (599, (12, 6, 2, -1, -2)),
+    (799, (12, 6, 2, -2, -3)),
+    (999, (12, 6, 2, -2, -4)),
+    (1099, (12, 6, -1, -3, -5)),
+    (1199, (12, 6, -1, -4, -6)),
+    (1299, (12, 6, -1, -4, -7)),
+    (1499, (12, 6, -2, -5, -8)),
+    (1799, (12, 6, -2, -5, -9)),
+    (1999, (12, 6, -2, -6, -10)),
+    (2299, (10, 5, -2, -6, -10)),
+    (2399, (10, 4, -2, -6, -10)),
+    (2499, (10, 3, -2, -6, -10)),
+    (2799, (7, 2, -2, -6, -10)),
+    (2999, (5, 1, -2, -6, -10)),
+    (3099, (3, 1, -2, -6, -10)),
+    (3999, (2, 1, -2, -6, -10)),
+    (float("inf"), (2, 0, -3, -9, -15)),
+)
+
+
+def showdown_result(gamemode, rank):
+    """'victory', 'draw' or 'defeat' for a rank (1 = first) in a Showdown GameMode."""
+    wins = SHOWDOWN_WIN_PLACES[gamemode]
+    return "victory" if rank <= wins else "draw" if rank == wins + 1 else "defeat"
 
 
 @dataclass
@@ -112,10 +176,13 @@ class TrophyObserver:
     def calc_draw_increment(self, underdog):
         return 4 if (underdog and self.current_trophies < 2000) else 0
 
-    def calc_showdown_delta(self, place):
-        for max_trophies, deltas in self.showdown_trio_ranges:
+    def calc_showdown_delta(self, place, gamemode=GameMode.TRIO_SHOWDOWN):
+        ranges = {GameMode.SOLO_SHOWDOWN: SOLO_SHOWDOWN_RANGES, GameMode.DUO_SHOWDOWN: DUO_SHOWDOWN_RANGES}.get(
+            gamemode, self.showdown_trio_ranges)
+        wins = SHOWDOWN_WIN_PLACES.get(gamemode, 2)
+        for max_trophies, deltas in ranges:
             if float(self.current_trophies) <= float(max_trophies):
-                return deltas[place] * self.trophies_multiplier + (self.win_streak_gain() if place < 2 else 0)
+                return deltas[place] * self.trophies_multiplier + (self.win_streak_gain() if place < wins else 0)
         raise ValueError("Current trophies exceed all defined ranges")
 
     def load_history(self):
@@ -206,12 +273,13 @@ class TrophyObserver:
         print(f"Found game result: {raw_result}")
         if "showdown" in raw_result:
             place = int(raw_result.split("_")[-1])
-            gamemode = GameMode.TRIO_SHOWDOWN if "trio_showdown" in raw_result else GameMode.CLASSIC
+            gamemode = next((mode for mode in (GameMode.TRIO_SHOWDOWN, GameMode.SOLO_SHOWDOWN, GameMode.DUO_SHOWDOWN)
+                             if mode.value in raw_result), GameMode.CLASSIC)
 
-            if place < 2:
+            if gamemode in SHOWDOWN_WIN_PLACES:
+                result = MatchResult(showdown_result(gamemode, place + 1))
+            elif place < 2:
                 result = MatchResult.VICTORY
-            elif place == 2 and gamemode == GameMode.TRIO_SHOWDOWN:
-                result = MatchResult.DRAW
             elif place == 2:
                 if self.current_trophies is not None:
                     try:
@@ -253,19 +321,19 @@ class TrophyObserver:
         if parsed_result.result == MatchResult.VICTORY:
             self.win_streak += 1
             if parsed_result.place is not None:
-                trophy_delta = self.calc_showdown_delta(parsed_result.place)
+                trophy_delta = self.calc_showdown_delta(parsed_result.place, parsed_result.gamemode)
             else:
                 trophy_delta = self.calc_win_increment(underdog)
         elif parsed_result.result == MatchResult.DEFEAT:
             if not underdog:
                 self.win_streak = 0
             if parsed_result.place is not None:
-                trophy_delta = self.calc_showdown_delta(parsed_result.place)
+                trophy_delta = self.calc_showdown_delta(parsed_result.place, parsed_result.gamemode)
             else:
                 trophy_delta = -self.calc_lost_decrement(underdog)
         elif parsed_result.result == MatchResult.DRAW:
             if parsed_result.place is not None:
-                trophy_delta = self.calc_showdown_delta(parsed_result.place)
+                trophy_delta = self.calc_showdown_delta(parsed_result.place, parsed_result.gamemode)
             else:
                 print("Nothing changed. Draw detected")
                 trophy_delta = self.calc_draw_increment(underdog)

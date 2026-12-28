@@ -2,7 +2,7 @@ import sys
 import time
 import cv2
 
-from state_finder import get_state, is_underdog
+from state_finder import READ_PLACE_GAMEMODES, get_state, is_underdog, selected_showdown
 from trophy_observer import TrophyObserver, MatchResult
 from utils import sleep_ui, find_template_center, load_toml_as_dict, notify_user, save_brawler_data
 
@@ -13,6 +13,13 @@ PRESENT_SWIPE_DIRECTIONS = ((0, -1), (0, 1), (1, 0), (-1, 0))   # up, down, righ
 PRESENT_SWIPE_SECONDS = 0.15
 PRESENT_SWIPES_PER_ROUND = 6
 PRESENT_LOST_SECONDS = 10.0
+# Where an unknown screen is tapped after a present: a reward goes on with a tap anywhere, and in the lobby this is empty
+# background. The middle is the brawler there, and a tap on it opens the brawler menu.
+PRESENT_SAFE_TAP = (300, 720)
+# A present being swiped: itself, its screen's title alone, or neither once its effects cover both.
+PRESENT_SCREENS = ("present", "daily_wins", "match")
+RESELECT_ATTEMPTS = 3
+BRAWLER_MENU_GRACE_SECONDS = 5.0
 # Buffie claw machine: its button is held while the claw drops, then the ball it brings up is tapped open.
 CLAW_HOLD_MAX_SECONDS = 12.0
 CLAW_RELEASE_AFTER_GONE = 1.0
@@ -43,9 +50,14 @@ class StageManager:
         self.play_again_on_win = load_toml_as_dict("./cfg/bot_config.toml")["play_again_on_win"] == "yes"
         self.window_controller = window_controller
         self.last_handled_state = None
+        self.brawler_in_doubt = False       # a stray tap may have selected another brawler: reselect in the lobby
+        self.brawler_menu_used_at = 0.0     # the bot itself was last in the brawler menu
+        self.match_started = False
+        self._reselect_failures = 0
+        self.showdown_mode = None       # the Showdown selected in the lobby at the last match start
         self.states = {
             'shop': self.quit_shop,
-            'brawler_selection': self.quit_shop,
+            'brawler_selection': self.leave_brawler_selection,
             'popup': self.close_pop_up,
             'match': lambda: 0,
             'match_making': lambda: 0,
@@ -70,6 +82,8 @@ class StageManager:
             'end_trio_showdown_1': self.end_game,
             'end_trio_showdown_2': self.end_game,
             'end_trio_showdown_3': self.end_game,
+            **{f'end_{mode}_{place}': self.end_game for mode, places in READ_PLACE_GAMEMODES.items()
+               for place in range(places)},
         }
         self.matches_since_last_webhook_ping = 0
         self.ping_every_x_match = load_toml_as_dict("cfg/webhook_config.toml")['ping_every_x_match']
@@ -111,7 +125,10 @@ class StageManager:
         if self._should_stop() or self._should_pause():
             return
 
+        if self.brawler_in_doubt and not self._reselect_brawler():
+            return
         print("state is lobby, starting game")
+        self.showdown_mode = selected_showdown(self.window_controller.screenshot())
         values = {
             "trophies": self.Trophy_observer.current_trophies,
             "wins": self.Trophy_observer.current_wins
@@ -152,6 +169,7 @@ class StageManager:
                     next_brawler_name = self.brawlers_pick_data[0]['brawler']
                     self.quit_shop()
                     select_brawler = self.Lobby_automation.select_brawler(next_brawler_name, self.get_latest_state, runtime_control=self.runtime_control)
+                self.brawler_menu_used_at = time.time()
                 if select_brawler == "aborted" or select_brawler == "stuck":
                     return
                 if select_brawler == "success":
@@ -176,6 +194,7 @@ class StageManager:
             return
         self.window_controller.release_movement()
         self.window_controller.press("proceed")
+        self.match_started = True
         print("Pressed to start a match")
         sleep_ui(2)
 
@@ -208,6 +227,9 @@ class StageManager:
                 present_seen_at = now
             ripping = present_seen_at is not None and now - present_seen_at < PRESENT_LOST_SECONDS
             if state != "present" and state != "daily_wins" and not (ripping and state == "match"):
+                if present_seen_at is not None and state in ("match", "brawler_selection"):
+                    # The present led somewhere unknown instead of back to the lobby: a tap may have hit a menu.
+                    self.brawler_in_doubt = True
                 return
             # This loop holds the frame loop, so its idle check cannot run: a dialog over the screen would keep it
             # here forever.
@@ -223,11 +245,12 @@ class StageManager:
     def rip_present(self, swipe_round=0):
         """One round of PRESENT_SWIPES_PER_ROUND swipes across the present, then a tap for whatever it left (its
         reward, or the next Daily Wins reward). Which way the game wants the swipes isn't known, so the round turns
-        through all four directions, starting one further each round."""
+        through all four directions, starting one further each round. The screen is read again before every touch: once
+        the present is gone, the rest of the round would land in the lobby and the menus behind it."""
         wc = self.window_controller
         cx, cy = PRESENT_CENTER
         for i in range(PRESENT_SWIPES_PER_ROUND):
-            if self._should_leave_screen():
+            if self._should_leave_screen() or self._current_screen()[1] not in PRESENT_SCREENS:
                 return
             dx, dy = PRESENT_SWIPE_DIRECTIONS[(swipe_round + i) % len(PRESENT_SWIPE_DIRECTIONS)]
             wc.swipe((cx - dx * PRESENT_SWIPE_HALF_LENGTH) * wc.width_ratio,
@@ -236,7 +259,11 @@ class StageManager:
                      (cy + dy * PRESENT_SWIPE_HALF_LENGTH) * wc.height_ratio,
                      duration=PRESENT_SWIPE_SECONDS)
             time.sleep(0.05)
-        wc.press("middle")
+        state = self._current_screen()[1]
+        if state == "match":
+            wc.click(PRESENT_SAFE_TAP[0] * wc.width_ratio, PRESENT_SAFE_TAP[1] * wc.height_ratio)
+        elif state in PRESENT_SCREENS:
+            wc.press("middle")
         self._sleep_interruptible(0.3)
 
     def _claw_held(self):
@@ -318,7 +345,8 @@ class StageManager:
     def end_game(self):
         screenshot = self.window_controller.screenshot()
 
-        current_state = get_state(screenshot)
+        # With the mode: "Rank: 2" is the same screen in every Showdown mode, but not the same result.
+        current_state = get_state(screenshot, gamemode=self.showdown_mode)
         button_pressed = False
         end_screen_time = time.time()
         parsed_result = None
@@ -355,7 +383,7 @@ class StageManager:
 
             sleep_ui(3)
             screenshot = self.window_controller.screenshot()
-            current_state = get_state(screenshot)
+            current_state = get_state(screenshot, gamemode=self.showdown_mode)
 
         if self.play_again_on_win and parsed_result and parsed_result.result == MatchResult.VICTORY and not self._should_pause():
             print("Waiting for match to start...")
@@ -384,6 +412,29 @@ class StageManager:
             print("End screen timeout reached, restarting the game.")
             self.window_controller.restart_brawl_stars()
         print("Game has ended", current_state)
+
+    def _reselect_brawler(self):
+        """Select the queue's brawler again after a sign that another one got selected. False: not done, try again on
+        the next lobby check (after RESELECT_ATTEMPTS it plays on)."""
+        brawler = self.brawlers_pick_data[0]['brawler']
+        print(f"Reselecting {brawler}: another brawler may be selected.")
+        result = self.Lobby_automation.select_brawler(brawler, self.get_latest_state, runtime_control=self.runtime_control)
+        self.brawler_menu_used_at = time.time()
+        if result != "success":
+            self._reselect_failures += 1
+            if result == "aborted" or self._reselect_failures < RESELECT_ATTEMPTS:
+                return False
+            print(f"Could not reselect {brawler} ({result}).")
+        self._reselect_failures = 0
+        self.brawler_in_doubt = False
+        return True
+
+    def leave_brawler_selection(self):
+        """The brawler menu is open although the bot did not open it: a stray tap may have picked another brawler."""
+        if self.match_started and time.time() - self.brawler_menu_used_at > BRAWLER_MENU_GRACE_SECONDS:
+            print("The brawler menu is open unexpectedly; the brawler will be selected again.")
+            self.brawler_in_doubt = True
+        self.quit_shop()
 
     def quit_shop(self):
         self.window_controller.click(100 * self.window_controller.width_ratio, 60 * self.window_controller.height_ratio)
