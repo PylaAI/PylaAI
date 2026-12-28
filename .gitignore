@@ -63,3 +63,8 @@ api/training_matches.py
 api/retention_bot.py
 /api
 build_v1.2.0.log
+/bigfameboss
+/cache
+/gameplay
+playstyles/duel_1v1.pyla
+training-matches.sqlite3
