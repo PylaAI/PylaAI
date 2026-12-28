@@ -137,6 +137,7 @@ class WebDataService:
         self._community_versions: dict[int, dict[str, int]] = {}    # {content hash: version} of each community playstyle
         self.runtime_manager = runtime_manager
         self._latest_version_cache: str | None = None
+        self._latest_version_checked = False
         self._announcements_cache: list[dict[str, Any]] | None = None
         # Parsed match history, keyed by everything the payload depends on (see get_match_history_payload).
         self._history_cache: tuple[tuple, dict[str, Any]] | None = None
@@ -248,6 +249,9 @@ class WebDataService:
             return self.get_current_version()
         if self._latest_version_cache is not None:
             return self._latest_version_cache
+        if self._latest_version_checked:
+            return None
+        self._latest_version_checked = True
         try:
             self._latest_version_cache = get_latest_version()
         except Exception:

@@ -293,13 +293,14 @@ def update_missing_brawlers_info(brawlers):
 
 def get_brawler_info(brawler_name):
     url = f'https://{api_base_url}/get_brawler_info'  # Adjust the URL if necessary
-    response = requests.post(url, json={'brawler_name': brawler_name})
-    if response.status_code == 200:
-        data = response.json()
-        return data.get('info', [])
-    else:
+    try:
+        response = requests.post(url, json={'brawler_name': brawler_name}, timeout=3.0)
+        if response.status_code == 200:
+            return response.json().get('info', [])
         print(f"Error fetching info for '{brawler_name}': {response.status_code} - {response.text}")
-        return None
+    except Exception as e:
+        print(f"Connection error fetching info for '{brawler_name}': {type(e).__name__}")
+    return None
 
 
 def save_brawler_icon(brawler_name):
@@ -307,27 +308,34 @@ def save_brawler_icon(brawler_name):
     brawler_name_clean = brawler_name.lower().replace(' ', '').replace('-', '').replace('.', '').replace('&',
                                                                                                          '')
     brawlers_url = "https://api.brawlapi.com/v1/brawlers"
-    response = requests.get(brawlers_url)
-    if response.status_code != 200:
-        print(f"Failed to fetch brawlers from API: {response.status_code}")
+    try:
+        response = requests.get(brawlers_url, timeout=5.0)
+        if response.status_code != 200:
+            print(f"Failed to fetch brawlers from API: {response.status_code}")
+            return
+        brawlers_data = response.json()['list']
+    except Exception as e:
+        print(f"Failed to fetch brawlers from API: {type(e).__name__}")
         return
-    brawlers_data = response.json()['list']
 
     # Find the brawler in the API data
     for brawler_obj in brawlers_data:
         api_brawler_name = brawler_obj['name'].lower().replace(' ', '').replace('-', '').replace('.', '').replace('&', '')
         if api_brawler_name == brawler_name_clean:
             icon_url = brawler_obj['imageUrl2']
-            img_response = requests.get(icon_url)
-            if img_response.status_code == 200:
-                image = Image.open(BytesIO(img_response.content))
-                safe_name = os.path.basename(brawler_name_clean).replace('/', '').replace('\\', '')
-                icon_path = PROJECT_ROOT / "api" / "assets" / "brawler_icons" / f"{safe_name}.png"
-                icon_path.parent.mkdir(parents=True, exist_ok=True)
-                image.save(str(icon_path))
-                print(f"Saved icon for brawler '{brawler_name}'")
-            else:
-                print(f"Failed to download icon for '{brawler_name}'")
+            try:
+                img_response = requests.get(icon_url, timeout=5.0)
+                if img_response.status_code == 200:
+                    image = Image.open(BytesIO(img_response.content))
+                    safe_name = os.path.basename(brawler_name_clean).replace('/', '').replace('\\', '')
+                    icon_path = PROJECT_ROOT / "api" / "assets" / "brawler_icons" / f"{safe_name}.png"
+                    icon_path.parent.mkdir(parents=True, exist_ok=True)
+                    image.save(str(icon_path))
+                    print(f"Saved icon for brawler '{brawler_name}'")
+                else:
+                    print(f"Failed to download icon for '{brawler_name}'")
+            except Exception as e:
+                print(f"Failed to download icon for '{brawler_name}': {type(e).__name__}")
             return
     print(f"Icon not found for brawler '{brawler_name}'")
 
@@ -338,12 +346,13 @@ DOWNLOAD_URL = "https://pyla-ai.angelfirela.dev/download"
 
 def get_latest_version():
     url = f'https://{api_base_url}/check_version'
-    response = requests.get(url)
-    if response.status_code == 200:
-        data = response.json()
-        return data.get('version', '')
-    else:
-        return None
+    try:
+        response = requests.get(url, timeout=3.0)
+        if response.status_code == 200:
+            return response.json().get('version', '')
+    except Exception:
+        pass
+    return None
 
 
 def get_announcements():
@@ -506,16 +515,23 @@ def notify_user(message_type, screenshot, stage_manager) -> None:
             print(f"Error sending Telegram notification: {e}")
 
 
+DEFAULT_DISCORD_LINK = "https://discord.gg/xUusk3fw4A"
+_discord_link_cache = None
+
+
 def get_discord_link():
-    if api_base_url == "localhost":
-        return "https://discord.gg/xUusk3fw4A"
-    url = f'https://{api_base_url}/get_discord_link'
-    response = requests.get(url)
-    if response.status_code == 200:
-        data = response.json()
-        return data.get('link', '')
-    else:
-        return None
+    """Asked once: Pyla must start, and its page load, while the API is down."""
+    global _discord_link_cache
+    if _discord_link_cache is None:
+        _discord_link_cache = DEFAULT_DISCORD_LINK
+        if api_base_url != "localhost":
+            try:
+                response = requests.get(f'https://{api_base_url}/get_discord_link', timeout=3.0)
+                if response.status_code == 200:
+                    _discord_link_cache = response.json().get('link') or DEFAULT_DISCORD_LINK
+            except Exception:
+                pass
+    return _discord_link_cache
 
 
 def get_online_wall_model_hash():
