@@ -16,6 +16,7 @@ from werkzeug.utils import secure_filename
 from utils import (
     api_base_url,
     clean_queue,
+    compile_playstyle,
     get_brawler_list,
     get_discord_link,
     get_announcements,
@@ -26,11 +27,15 @@ from utils import (
     load_pyla_script,
     load_toml_as_dict,
     normalize_brawler_filename,
+    playstyle_code_hash,
     resolve_playstyle_path,
     resolve_project_path,
     save_dict_as_toml, PYLA_VERSION, DOWNLOAD_URL, api_update_brawler_data, clear_brawler_data, save_brawler_data,
     mask_secret,
 )
+import community_playstyles
+from community_playstyles import community_request, missing_helpers
+from playstyle_sandbox import content_hash
 
 def get_brawler_stats(_player_info, _brawler_name):
     return None, None
@@ -127,6 +132,7 @@ class WebDataService:
 
     def __init__(self, runtime_manager):
         self._adb_scan_lock = threading.Lock()
+        self._community_versions: dict[int, dict[str, int]] = {}    # {content hash: version} of each community playstyle
         self.runtime_manager = runtime_manager
         self._latest_version_cache: str | None = None
         self._announcements_cache: list[dict[str, Any]] | None = None
@@ -590,31 +596,92 @@ class WebDataService:
         file_storage.save(temp_path)
 
         try:
-            with open(temp_path, "r", encoding="utf-8") as handle:
-                metadata_line = handle.readline().strip()
-                if not metadata_line:
-                    raise ValueError("Missing playstyle metadata header.")
-                json.loads(metadata_line)
-
             uploaded_content = temp_path.read_text(encoding="utf-8")
+            self._check_playstyle_text(uploaded_content)
 
             if target_path.exists():
                 existing_content = target_path.read_text(encoding="utf-8")
                 if existing_content == uploaded_content:
                     return {"ok": True, "filename": target_path.name, "playstyles": self.get_playstyles_payload()}
 
-            if target_path.exists():
-                suffix = 2
-                while resolve_playstyle_path(f"{base_name}_{suffix}.pyla").exists():
-                    suffix += 1
-                target_path = resolve_playstyle_path(f"{base_name}_{suffix}.pyla")
-
+            target_path = self._free_playstyle_path(base_name)
             shutil.move(str(temp_path), str(target_path))
         finally:
             if temp_path.exists():
                 temp_path.unlink()
 
         return {"ok": True, "filename": target_path.name, "playstyles": self.get_playstyles_payload()}
+
+    @staticmethod
+    def _free_playstyle_path(base_name: str) -> Path:
+        """playstyles/<base_name>.pyla, or with _2, _3... when that file exists."""
+        path, suffix = resolve_playstyle_path(f"{base_name}.pyla"), 2
+        while path.exists():
+            path = resolve_playstyle_path(f"{base_name}_{suffix}.pyla")
+            suffix += 1
+        return path
+
+    @staticmethod
+    def _check_playstyle_text(text: str) -> dict[str, Any]:
+        """The header of a .pyla file Pyla can run; raises ValueError with what is wrong."""
+        first, _, code = text.partition("\n")
+        if not first.strip():
+            raise ValueError("Missing playstyle metadata header.")
+        try:
+            metadata = json.loads(first)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"The first line must be the playstyle's JSON header ({exc}).") from exc
+        if not isinstance(metadata, dict):
+            raise ValueError("Playstyle metadata header must be a JSON object.")
+        try:
+            compile_playstyle(code)
+        except (SyntaxError, ValueError) as exc:
+            raise ValueError(f"This playstyle can't run: {exc}") from exc
+        return metadata
+
+    # ---- Community tab ---------------------------------------------------------------------------------------------
+
+    def get_community_payload(self) -> dict[str, Any]:
+        """The Community tab's playstyles, with which local file is which version. A file is recognised by its content,
+        so an edited copy is the user's own playstyle and is never updated over."""
+        data = community_request()
+        files = {}
+        for item in get_playstyles_list():
+            files.setdefault(playstyle_code_hash(item["filename"]), []).append(item["filename"])
+        for playstyle in data["playstyles"]:
+            versions = {entry["hash"]: entry["number"] for entry in playstyle.pop("versions")}
+            self._community_versions[playstyle["id"]] = versions
+            number, filename = max(((number, filename) for code_hash, number in versions.items()
+                                    for filename in files.get(code_hash, ())), default=(None, None))
+            missing = missing_helpers(playstyle)
+            playstyle.update(installed_file=filename, missing_helpers=missing,
+                             update_available=number is not None and number < playstyle["version"] and not missing)
+        return {"ok": True, "playstyles": data["playstyles"]}
+
+    def install_community_playstyle(self, playstyle_id: int) -> dict[str, Any]:
+        """Download the live version: over the newest installed one (same file name, so the selected playstyle keeps
+        pointing at it), else as a new file."""
+        if playstyle_id not in self._community_versions:
+            self.get_community_payload()
+        download = community_request(f"/{int(playstyle_id)}/download")
+        if missing_helpers(download):
+            raise ValueError("This playstyle needs a paid version of Pyla.")
+        content = str(download["content"]).lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+        if content_hash(content) != download["hash"]:
+            raise ValueError("The download was damaged. Try again.")
+        metadata = self._check_playstyle_text(content)
+        known = {**self._community_versions.get(playstyle_id, {}), download["hash"]: download["version"]}
+        installed = [(known[code_hash], item["filename"]) for item in get_playstyles_list()
+                     if (code_hash := playstyle_code_hash(item["filename"])) in known]
+        if installed:
+            path = resolve_playstyle_path(max(installed)[1])
+        else:
+            base_name = secure_filename(str(metadata.get("name") or "")).strip("._") or f"community_{playstyle_id}"
+            path = self._free_playstyle_path(base_name[:80])
+        temp_path = path.with_name(f".__download__{path.name}")
+        temp_path.write_text(content, encoding="utf-8", newline="\n")
+        temp_path.replace(path)
+        return {"ok": True, "filename": path.name, "updated": bool(installed), "playstyles": self.get_playstyles_payload()}
 
     def get_settings_payload(self, section: str) -> dict[str, Any]:
         section = section.lower()
@@ -1032,6 +1099,7 @@ class WebDataService:
             },
             "queue": self.get_queue_data(),
             "playstyles": self.get_playstyles_payload(),
+            "community": community_playstyles.AVAILABLE,
             "settings": {
                 "general": self.get_settings_payload("general"),
                 "bot": self.get_settings_payload("bot"),

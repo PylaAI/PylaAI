@@ -1,9 +1,13 @@
-"""What a playstyle script may contain. Pyla checks every .pyla file with this before running it.
+"""What a playstyle script may contain. Pyla checks every .pyla file with this before running it, and the API runs the same
+file on every playstyle uploaded to the Community tab, so it only uses the standard library.
 
 Playstyles run with no builtins, but the helpers hand them live objects (`walls` holds numpy arrays, whose tofile / dump
 write files). So attributes are an allow list: a script may only read the names below. Scripts have no getattr, so every
-attribute they use is written in the source, as `x.name` or in a match pattern (`case str(name=x)`)."""
+attribute they use is written in the source, as `x.name` or in a match pattern (`case str(name=x)`).
+
+content_hash is how a playstyle version is recognised: by the matches it plays, and on the Community tab."""
 import ast
+import hashlib
 import math
 
 # str.format reaches private attributes through its format string. f-strings are fine: their expressions are checked.
@@ -34,6 +38,12 @@ _FORBIDDEN_NAMES = frozenset({
     "exec", "eval", "compile", "getattr", "setattr", "delattr", "__import__", "open", "globals", "locals", "vars",
     "breakpoint",
 })
+
+
+def content_hash(text):
+    """SHA-256 of a .pyla file's text, the same after a copy that changed line endings or the end of the file."""
+    text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").rstrip()
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _bound_names(node):

@@ -252,6 +252,15 @@ def create_app(pyla_main, start_discord_bot=False):
         uploaded_file = request.files.get("file")
         result = data_service.import_playstyle(uploaded_file)
         return jsonify(result)
+
+    @app.get("/api/community")
+    def get_community():
+        return jsonify(data_service.get_community_payload())
+
+    @app.post("/api/community/<int:playstyle_id>/install")
+    def install_community_playstyle(playstyle_id: int):
+        return jsonify(data_service.install_community_playstyle(playstyle_id))
+
     @app.delete("/api/playstyles/<path:filename>")
     def delete_playstyle(filename: str):
         result = data_service.delete_playstyle(filename)

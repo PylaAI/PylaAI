@@ -42,7 +42,7 @@ const PYLA_TIPS = [
     { id: "low-fps", title: "Running below 5 FPS?", text: "Try raising any timers below 0.4 seconds to 0.4 in Settings → Timers. Less frequent checks can help on slower PCs.", view: "settings", setting: "wall_detection" },
     { id: "debug-view", title: "See what Pyla sees", text: "Enable Debug View in Settings to watch the frames Pyla is processing. It helps when you're figuring out why the bot is stuck or missing something.", view: "settings", setting: "debug_view" },
     { id: "webhook", title: "Get updates without watching", text: "Add a Webhook URL in Settings → Webhook, then choose notifications for stuck runs, completed targets, or every few matches or minutes.", view: "settings", setting: "webhook_url" },
-    { id: "unsupported-modes", title: "Pick a supported mode", text: "Solo Showdown and Duels aren't supported in the free edition. Check your playstyle's gamemodes before starting a run.", view: "playstyles" },
+    { id: "unsupported-modes", title: "Pick a supported mode", text: "Ranked and Duels aren't supported in the free edition. Check your playstyle's gamemodes before starting a run.", view: "playstyles" },
     { id: "game-language", title: "Keep Brawl Stars in English", text: "Set Brawl Stars' language to English so Pyla can read the game correctly. You can still use any language for Pyla's interface." },
     { id: "mumu", title: "Try MuMu for better performance", text: "MuMu usually gives the best performance with Pyla. If your current emulator feels slow, it's worth trying." },
     { id: "ldplayer-gas", title: "Walking into the gas on LDPlayer?", text: "Try switching to MuMu if Pyla keeps moving into Showdown gas on LDPlayer." },
@@ -111,6 +111,8 @@ const state = {
     activeHistoryBrawler: null,
     settingsSearch: "",
     playstyleSearch: "",
+    playstyleTab: "library",
+    community: { data: null, loading: false, error: "", sort: "matches", mode: "all", busy: false },
     playstyleFilter: "all",
     expandedPlaystyleDescriptions: new Set(),
     pendingSaves: {},
@@ -1008,40 +1010,51 @@ function renderSelectedBrawlerEditor(brawler) {
 function renderPlaystyles() {
     const view = document.getElementById("view-playstyles");
     const active = getActivePlaystyle();
+    const community = state.playstyleTab === "community";
 
     state.playstyleScrollbarCleanup?.();
     state.playstyleScrollbarCleanup = null;
 
     view.innerHTML = `
         <div class="ps-page">
-            <div class="ps-workspace">
-                <section class="panel panel-accent playstyle-selected-shell">
-                    <div class="playstyle-selected-head">
-                        <p class="eyebrow">Selected playstyle</p>
+            <div class="toolbar-strip ps-toolbar">
+                ${state.bootstrap.community ? `
+                    <div id="playstyleTabs" class="seg-control ps-tabs" role="tablist" aria-label="Playstyles">
+                        ${renderPlaystyleTabs()}
                     </div>
-                    <div class="playstyle-selected-card-wrap">
-                        ${renderPlaystyleShowcaseCard(active, true)}
-                    </div>
-                </section>
+                ` : ""}
+                <div class="tb-search grow">
+                    <input id="playstyleSearch" type="search" placeholder="Search playstyles, brawlers, or modes" value="${escapeHtml(state.playstyleSearch)}">
+                </div>
+                <div class="toolbar-actions">
+                    ${community ? `
+                        <select id="communityMode" aria-label="Filter by gamemode">${renderCommunityModes()}</select>
+                        <select id="communitySort" aria-label="Sort community playstyles">
+                            ${Object.entries(COMMUNITY_SORTS).map(([key, label]) => `<option value="${key}" ${state.community.sort === key ? "selected" : ""}>${label}</option>`).join("")}
+                        </select>
+                    ` : `
+                        <button id="importPlaystyleBtn" class="btn">${iconMarkup("import")} Import</button>
+                        <input id="playstyleFileInput" type="file" accept=".pyla" class="hidden">
+                    `}
+                </div>
+            </div>
+            <div class="ps-workspace ${community ? "is-community" : ""}">
+                ${community ? "" : `
+                    <section class="panel panel-accent playstyle-selected-shell">
+                        <div class="playstyle-selected-head">
+                            <p class="eyebrow">Selected playstyle</p>
+                        </div>
+                        <div class="playstyle-selected-card-wrap">
+                            ${renderPlaystyleShowcaseCard(active, true)}
+                        </div>
+                    </section>
+                `}
 
                 <section class="ps-library-column">
-                    <div class="toolbar-strip ps-toolbar">
-                        <div>
-                            <p class="eyebrow">Library</p>
-                            <div class="tb-search grow">
-                                <input id="playstyleSearch" type="search" placeholder="Search playstyles, brawlers, or modes" value="${escapeHtml(state.playstyleSearch)}">
-                            </div>
-                        </div>
-                        <div class="toolbar-actions">
-                            <button id="importPlaystyleBtn" class="btn">${iconMarkup("import")} Import</button>
-                            <input id="playstyleFileInput" type="file" accept=".pyla" class="hidden">
-                        </div>
-                    </div>
-
                     <div class="ps-lib-wrap">
                         <div class="ps-library-shell">
-                            <div id="playstyleLibrary" class="ps-library">
-                                ${renderPlaystyleLibrary(active)}
+                            <div id="playstyleLibrary" class="ps-library ${community ? "community-grid" : ""}">
+                                ${renderPlaystyleList(active)}
                             </div>
                             <div id="playstyleLibraryScrollbar" class="app-scrollbar playstyle-library-scrollbar" role="scrollbar" aria-controls="playstyleLibrary" aria-orientation="vertical" aria-label="Scroll playstyle library" tabindex="0">
                                 <div id="playstyleLibraryScrollbarThumb" class="app-scrollbar-thumb"></div>
@@ -1054,6 +1067,10 @@ function renderPlaystyles() {
     `;
 
     bindPlaystyleEvents();
+}
+
+function renderPlaystyleList(active = getActivePlaystyle()) {
+    return state.playstyleTab === "community" ? renderCommunityLibrary() : renderPlaystyleLibrary(active);
 }
 
 function renderPlaystyleLibrary(active = getActivePlaystyle()) {
@@ -1176,14 +1193,222 @@ function renderPlaystyleGamemodeLogos(gamemodes, large) {
     return items.join("");
 }
 
+// "Gem Grab", "gem-grab" and "gemgrab" are all gem_grab.
+const GAMEMODE_KEYS = Object.fromEntries(Object.keys(GAMEMODE_LABELS)
+    .filter((key) => key !== "brawl_ball")
+    .map((key) => [key.replaceAll("_", ""), key]));
+
 function normalizeGamemodeKey(value) {
     const normalized = String(value || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
-    return normalized === "brawl_ball" ? "brawlball" : normalized;
+    return GAMEMODE_KEYS[normalized.replaceAll("_", "")] || normalized;
 }
 
 function renderPlaystyleOverflow(count, hiddenItems) {
     const tooltip = hiddenItems.map((item) => String(item).replaceAll("_", " ")).join(", ");
     return `<span class="ps-overflow" data-tooltip="${escapeHtml(tooltip)}" aria-label="${count} more: ${escapeHtml(tooltip)}">+${count}</span>`;
+}
+
+// ---- Community tab (webui/services.py get_community_payload). Sharing, liking and reporting need a paid key. -----------
+
+const COMMUNITY_SORTS = {
+    matches: "Most played",
+    downloads: "Most downloaded",
+    likes: "Most liked",
+    updated: "Recently updated",
+};
+
+function communityUpdates() {
+    return (state.community.data?.playstyles || []).filter((item) => item.update_available);
+}
+
+function renderPlaystyleTabs() {
+    const updates = communityUpdates().length;
+    return [["library", "Library"], ["community", "Community"]].map(([key, label]) => `
+        <button class="seg-btn ${state.playstyleTab === key ? "active" : ""}" type="button" role="tab" aria-selected="${state.playstyleTab === key}" data-playstyle-tab="${key}">
+            <span>${label}</span>
+            ${key === "community" && updates ? `<span class="ps-tab-count" data-tooltip="Updates available" data-i18n-skip>${updates}</span>` : ""}
+        </button>
+    `).join("");
+}
+
+function bindPlaystyleTabs() {
+    document.querySelectorAll("[data-playstyle-tab]").forEach((button) => {
+        button.addEventListener("click", () => {
+            if (state.playstyleTab === button.dataset.playstyleTab) return;
+            state.playstyleTab = button.dataset.playstyleTab;
+            renderPlaystyles();
+            if (state.playstyleTab === "community") loadCommunity();
+        });
+    });
+}
+
+async function loadCommunity() {
+    if (state.community.loading) return;
+    state.community.loading = true;
+    refreshCommunity();
+    try {
+        state.community.data = await fetchJSON("/api/community");
+        state.community.error = "";
+    } catch (error) {
+        state.community.error = error.message || "The Community tab can't be reached right now.";
+    } finally {
+        state.community.loading = false;
+        refreshCommunity();
+    }
+}
+
+// Redraws the tabs and the list only, so the search field keeps its focus.
+function refreshCommunity() {
+    const tabs = document.getElementById("playstyleTabs");
+    if (tabs) {
+        tabs.innerHTML = renderPlaystyleTabs();
+        bindPlaystyleTabs();
+    }
+    const modes = document.getElementById("communityMode");
+    if (modes) modes.innerHTML = renderCommunityModes();
+    const library = document.getElementById("playstyleLibrary");
+    if (state.playstyleTab !== "community" || !library) return;
+    const scrollTop = library.scrollTop;
+    library.innerHTML = renderCommunityLibrary();
+    library.scrollTop = scrollTop;
+    bindPlaystyleCardEvents();
+}
+
+function communityModes(item) {
+    const modes = item.gamemodes.map(normalizeGamemodeKey);
+    return modes.includes("all") ? [] : modes;
+}
+
+// Only the modes some playstyle is made for; "all" keeps every playstyle.
+function renderCommunityModes() {
+    const modes = [...new Set((state.community.data?.playstyles || []).flatMap(communityModes))];
+    if (!modes.includes(state.community.mode)) state.community.mode = "all";
+    const label = (mode) => GAMEMODE_LABELS[mode] || mode.replaceAll("_", " ");
+    return ["all", ...modes.sort((a, b) => label(a).localeCompare(label(b)))].map((mode) => `
+        <option value="${escapeHtml(mode)}" ${mode === state.community.mode ? "selected" : ""}>${escapeHtml(label(mode))}</option>
+    `).join("");
+}
+
+function renderCommunityLibrary() {
+    const { data, loading, error, sort, mode } = state.community;
+    if (!data) {
+        return error && !loading
+            ? `<div class="empty-state wide-empty"><p>${escapeHtml(error)}</p><button class="btn btn-sm" type="button" data-community-retry>Try again</button></div>`
+            : `<div class="empty-state wide-empty">Loading community playstyles…</div>`;
+    }
+    const value = (item) => sort === "updated" ? Date.parse(item.updated_at) || 0 : item[sort];
+    const items = data.playstyles
+        .filter(matchesPlaystyleFilters)
+        .filter((item) => mode === "all" || !communityModes(item).length || communityModes(item).includes(mode))
+        .sort((a, b) => Number(b.update_available) - Number(a.update_available)
+            || Number(a.missing_helpers.length > 0) - Number(b.missing_helpers.length > 0)
+            || value(b) - value(a) || a.name.localeCompare(b.name));
+    const empty = data.playstyles.length
+        ? "No playstyles match the current search or filter."
+        : "Nothing here yet.";
+    return `
+        ${items.length ? items.map(renderCommunityCard).join("") : `<div class="empty-state wide-empty">${empty}</div>`}
+    `;
+}
+
+// "3 days ago" in the interface language.
+function relativeDay(isoDate) {
+    const then = Date.parse(`${isoDate}Z`);
+    if (Number.isNaN(then)) return "";
+    const days = Math.max(0, Math.floor((Date.now() - then) / 86400000));
+    const [value, unit] = days < 30 ? [days, "day"] : days < 365 ? [Math.floor(days / 30), "month"] : [Math.floor(days / 365), "year"];
+    return new Intl.RelativeTimeFormat(window.PylaI18n?.getLanguage?.() || "en", { numeric: "auto" }).format(-value, unit);
+}
+
+function renderCommunityIcons(names, limit, renderIcon, labelOf) {
+    const hidden = names.slice(limit).map(labelOf);
+    return names.slice(0, limit).map(renderIcon).join("")
+        + (hidden.length ? `<span class="community-more" data-tooltip="${escapeHtml(hidden.join(", "))}" data-i18n-skip>+${hidden.length}</span>` : "");
+}
+
+// Which brawlers and modes it is made for, on one line.
+function renderCommunityFor(item) {
+    const brawlers = item.brawlers.some((name) => name.toLowerCase() === "all") ? [] : item.brawlers;
+    const modes = communityModes(item);
+    const modeLabel = (mode) => GAMEMODE_LABELS[mode] || mode.replaceAll("_", " ");
+    return `
+        <div class="community-for">
+            ${brawlers.length ? `<span class="community-icons">${renderCommunityIcons(brawlers, 5, (name) => {
+                const entry = state.bootstrap.brawlers.find((brawler) => brawler.name.toLowerCase() === name.toLowerCase());
+                return entry
+                    ? `<img src="${escapeHtml(entry.icon_url)}" alt="${escapeHtml(entry.name)}" data-tooltip="${escapeHtml(entry.name)}" loading="lazy">`
+                    : `<span class="community-pill" data-i18n-skip>${escapeHtml(name)}</span>`;
+            }, (name) => name)}</span>` : `<span class="community-pill">All brawlers</span>`}
+            ${modes.length ? `<span class="community-icons">${renderCommunityIcons(modes, 3, (mode) => GAMEMODE_LOGOS.has(mode)
+                ? `<img class="is-mode" src="/api/assets/support/gamemodes_logos/${escapeHtml(mode)}.webp" alt="${escapeHtml(modeLabel(mode))}" data-tooltip="${escapeHtml(modeLabel(mode))}" loading="lazy">`
+                : `<span class="community-pill">${escapeHtml(modeLabel(mode))}</span>`, modeLabel)}</span>` : `<span class="community-pill">All Gamemodes</span>`}
+            ${item.options.length ? `<span class="community-pill" data-tooltip="${escapeHtml(item.options.join(", "))}" data-i18n-skip>${iconMarkup("settings")}${item.options.length === 1 ? escapeHtml(item.options[0]) : item.options.length}</span>` : ""}
+        </div>
+    `;
+}
+
+function renderCommunityCard(item) {
+    const count = (number) => new Intl.NumberFormat("en-US", number >= 10000 ? { notation: "compact", maximumFractionDigits: 1 } : {}).format(number || 0);
+    const active = item.installed_file && state.bootstrap.playstyles.current?.filename === item.installed_file;
+    const action = item.update_available
+        ? `<button class="btn btn-sm btn-primary" type="button" data-community-install="${item.id}"><span>Update to</span> <span data-i18n-skip>v${item.version}</span></button>`
+        : active
+            ? `<span class="community-active">${iconMarkup("check")}<span>Active</span></span>`
+            : item.installed_file
+                ? `<button class="btn btn-sm community-use" type="button" data-activate-playstyle="${escapeHtml(item.installed_file)}">Use it</button>`
+                : item.missing_helpers.length
+                ? `<span class="community-needs" tabindex="0" data-tooltip="${escapeHtml(item.missing_helpers.join(", "))}">Needs a paid version</span>`
+                : `<button class="btn btn-sm community-install" type="button" data-community-install="${item.id}">${iconMarkup("download")}<span>Install</span></button>`;
+    const key = `community:${item.id}`;
+    const long = item.description.length > 130;
+    const expanded = long && state.expandedPlaystyleDescriptions.has(key);
+    return `
+        <article class="community-card ${item.update_available ? "has-update" : ""}">
+            <header class="community-head">
+                <div>
+                    <h4 data-i18n-skip title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</h4>
+                    <p class="community-by"><strong data-i18n-skip>${escapeHtml(item.author)}</strong> <span data-i18n-skip>· v${item.version} · ${escapeHtml(relativeDay(item.updated_at))}</span></p>
+                </div>
+                <span class="community-like" data-tooltip="Likes">${iconMarkup("heart")}<span data-i18n-skip>${count(item.likes)}</span></span>
+            </header>
+            <p class="community-description ${expanded ? "" : "is-clamped"}" data-i18n-skip>${escapeHtml(item.description)}</p>
+            ${long ? `<button class="community-expand" type="button" data-toggle-playstyle-description="${key}" aria-expanded="${expanded}">${expanded ? "Read less" : "Read more"}</button>` : ""}
+            ${renderCommunityFor(item)}
+            ${item.update_available && item.changes ? `<p class="community-note"><strong>What's new:</strong> <span data-i18n-skip>${escapeHtml(item.changes)}</span></p>` : ""}
+            <footer class="community-foot">
+                <span class="community-stat" data-tooltip="Matches played by other people"><strong data-i18n-skip>${count(item.matches)}</strong> <span>${item.matches === 1 ? "match" : "matches"}</span></span>
+                <span class="community-stat" data-tooltip="People who downloaded it"><strong data-i18n-skip>${count(item.downloads)}</strong> <span>${item.downloads === 1 ? "download" : "downloads"}</span></span>
+                <span class="community-main">
+                    ${action}
+                </span>
+            </footer>
+        </article>
+    `;
+}
+
+function bindCommunityCardEvents() {
+    document.querySelector("[data-community-retry]")?.addEventListener("click", () => loadCommunity());
+    document.querySelectorAll("[data-community-install]").forEach((button) => {
+        button.addEventListener("click", async () => {
+            if (state.community.busy) return;
+            state.community.busy = true;
+            button.disabled = true;
+            try {
+                const result = await fetchJSON(`/api/community/${button.dataset.communityInstall}/install`, { method: "POST" });
+                state.bootstrap.playstyles = result.playstyles;
+                renderDashboard();
+                renderPlaystyles();
+                await loadCommunity();
+                showToast(!result.updated ? "Installed. You can use it now."
+                    : state.bootstrap.runtime?.is_running ? "Updated. It applies the next time the bot starts." : "Updated.", "success");
+            } catch (error) {
+                showToast(error.message || "Something went wrong. Try again.", "error");
+            } finally {
+                state.community.busy = false;
+                button.disabled = false;
+            }
+        });
+    });
 }
 
 function renderHistory() {
@@ -2903,9 +3128,19 @@ function bindPlaystyleEvents() {
         state.playstyleSearch = event.target.value;
         const library = document.querySelector("#view-playstyles .ps-library");
         if (library) {
-            library.innerHTML = renderPlaystyleLibrary();
+            library.innerHTML = renderPlaystyleList();
             bindPlaystyleCardEvents();
         }
+    });
+
+    bindPlaystyleTabs();
+    document.getElementById("communitySort")?.addEventListener("change", (event) => {
+        state.community.sort = event.target.value;
+        refreshCommunity();
+    });
+    document.getElementById("communityMode")?.addEventListener("change", (event) => {
+        state.community.mode = event.target.value;
+        refreshCommunity();
     });
 
     document.getElementById("importPlaystyleBtn")?.addEventListener("click", () => {
@@ -2922,6 +3157,7 @@ function bindPlaystyleEvents() {
 
 
 function bindPlaystyleCardEvents() {
+    bindCommunityCardEvents();
     document.querySelectorAll("[data-toggle-playstyle-description]").forEach((button) => {
         button.addEventListener("click", (event) => {
             event.preventDefault();
@@ -2929,7 +3165,8 @@ function bindPlaystyleCardEvents() {
             const filename = button.dataset.togglePlaystyleDescription;
             if (state.expandedPlaystyleDescriptions.has(filename)) state.expandedPlaystyleDescriptions.delete(filename);
             else state.expandedPlaystyleDescriptions.add(filename);
-            renderPlaystyles();
+            if (state.playstyleTab === "community") refreshCommunity();
+            else renderPlaystyles();
         });
     });
 
@@ -2943,6 +3180,7 @@ function bindPlaystyleCardEvents() {
             if (!window.confirm(`Delete "${label}"? This removes the playstyle file.`)) return;
             const result = await fetchJSON(`/api/playstyles/${encodeURIComponent(filename)}`, { method: "DELETE" });
             state.bootstrap.playstyles = result.playstyles;
+            state.community.data = null;        // read again when the tab opens
             renderDashboard();
             renderPlaystyles();
             showToast(`${label} deleted.`, "success");
@@ -3509,6 +3747,9 @@ function iconMarkup(name) {
         logs:       `<svg ${S}><path d="M12 19h8"/><path d="m4 17 6-6-6-6"/></svg>`,
         copy:       `<svg ${S}><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`,
         search:     `<svg ${S}><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>`,
+        download:   `<svg ${S}><path d="M12 15V3"/><path d="m7 10 5 5 5-5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/></svg>`,
+        heart:      `<svg ${S}><path d="M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5"/></svg>`,
+        check:      `<svg ${S}><path d="M20 6 9 17l-5-5"/></svg>`,
         trash:      `<svg ${S}><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 15H6L5 6"/><path d="M10 11v5"/><path d="M14 11v5"/></svg>`,
     };
 

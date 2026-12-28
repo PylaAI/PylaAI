@@ -651,7 +651,7 @@ SAFE_GLOBALS = {
 }
 
 
-from playstyle_sandbox import is_safe_ast
+from playstyle_sandbox import content_hash, is_safe_ast
 
 
 def interpret_pyla_code(pyla_code, context):
@@ -677,6 +677,22 @@ def interpret_pyla_code(pyla_code, context):
         return None, safe_globals
 
     return safe_globals.get('movement', None), safe_globals
+
+
+def compile_playstyle(code, filename="<pyla_script>"):
+    """The compiled script; raises ValueError or SyntaxError with why Pyla refuses it."""
+    is_safe, error = is_safe_ast(code)
+    if not is_safe:
+        raise ValueError(error)
+    return compile(code, filename, "exec")
+
+
+def playstyle_code_hash(filename):
+    """Which exact file this is, the way the Community tab identifies playstyles."""
+    try:
+        return content_hash(resolve_playstyle_path(filename).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
 
 
 def load_pyla_script(filename):
